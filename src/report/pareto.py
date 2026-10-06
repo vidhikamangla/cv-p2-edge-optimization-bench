@@ -78,10 +78,20 @@ def main():
             matplotlib.use("Agg")
             import matplotlib.pyplot as plt
             fig, ax = plt.subplots(figsize=(7, 4.6), dpi=150)
+            # annotate with the tag, not the backend: with two models in the plot
+            # "TRT-fp16" appears twice and the labels become ambiguous
             for r in pts:
                 ax.scatter(r["p50_ms"], r["AP"], s=90)
-                ax.annotate(r["backend"], (r["p50_ms"], r["AP"]),
+                ax.annotate(r["tag"], (r["p50_ms"], r["AP"]),
                             textcoords="offset points", xytext=(7, 4), fontsize=9)
+            # mark the Pareto frontier (nothing is both faster and more accurate)
+            front = [r for r in pts
+                     if not any(o["p50_ms"] < r["p50_ms"] and o["AP"] > r["AP"] for o in pts)]
+            front.sort(key=lambda r: r["p50_ms"])
+            if len(front) > 1:
+                ax.plot([r["p50_ms"] for r in front], [r["AP"] for r in front],
+                        "--", color="0.4", lw=1, zorder=0, label="Pareto frontier")
+                ax.legend(frameon=False, loc="lower right")
             ax.set_xlabel(f"p50 latency (ms, batch {a.batch})")
             ax.set_ylabel("AP (%) on VisDrone val")
             ax.set_title("Latency vs accuracy")

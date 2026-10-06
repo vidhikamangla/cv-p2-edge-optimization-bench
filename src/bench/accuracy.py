@@ -25,6 +25,7 @@ def main():
     ap.add_argument("--out", default="outputs/results/accuracy.json")
     ap.add_argument("--batch", type=int, default=8)
     ap.add_argument("--limit", type=int, default=None)
+    ap.add_argument("--imgsz", type=int, default=640)
     a = ap.parse_args()
 
     # Load the edge-side runtime BEFORE evicting this repo's `src` package, because
@@ -67,9 +68,27 @@ def main():
             model = model.half()
 
     # Anchor geometry is backend independent, so it is computed once here rather than
-    # baked into the exported graph - that is what keeps the ONNX decode-free.
-    imgsz = 640
-    strides = (8, 16, 32)
+    # baked into the exported graph - that is what keeps the ONNX decode-free. The stride
+    # set is INFERRED from the number of anchor points the graph emits, so a model with a
+    # stride-4 level is handled without being told: at 640px, strides (8,16,32) give 8 400
+    # points and (4,8,16,32) give 34 000. Hard-coding this is how a P2 model silently
+    # decodes against the wrong grid and scores near zero.
+    imgsz = a.imgsz
+    def _probe_n():
+        if trt_mod is not None:
+            x = torch.zeros(1, 3, imgsz, imgsz, device=device,
+                            dtype=torch.float16 if engine_half else torch.float32)
+            return int(trt_mod(x)["cls"].shape[1])
+        with torch.no_grad():
+            return int(model(torch.zeros(1, 3, imgsz, imgsz, device=device,
+                                         dtype=torch.float16 if a.half else torch.float32))["cls"].shape[1])
+    n_points = _probe_n()
+    candidates = [(8, 16, 32), (4, 8, 16, 32), (8, 16, 32, 64)]
+    strides = next((c for c in candidates
+                    if sum((imgsz // s) ** 2 for s in c) == n_points), None)
+    if strides is None:
+        raise SystemExit(f"cannot infer the stride set from {n_points} anchor points at {imgsz}px")
+    print(f"{n_points} anchor points -> strides {strides}")
     shapes = [(imgsz // s, imgsz // s) for s in strides]
     points, stride_pp = make_points(shapes, strides, device)
 

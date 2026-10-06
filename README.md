@@ -107,6 +107,48 @@ speed — a cheap experiment that most quantisation write-ups skip.
 - I/O buffers are plain torch tensors bound by pointer and launched on a torch stream,
   so there is no `pycuda` and no second CUDA context to go wrong.
 
+### Two models on one curve
+
+Benchmarking only the A2 detector answered "which precision?". Adding the stride-4 **A3**
+model — the best detector the training project produced — turns the same plot into the
+question an actual deployment asks: **which model *and* precision?**
+
+![latency vs accuracy](outputs/figures/pareto.png)
+
+| configuration | p50 @bs1 | img/s @bs8 | AP | AP_tiny | engine |
+|---|---|---|---|---|---|
+| A2 TRT-INT8 | **1.57 ms** | 1087 | 13.94 | 5.53 | **14.2 MB** |
+| A2 TRT-FP16 | 1.85 ms | 896 | 14.45 | 5.75 | 26.9 MB |
+| **A3 TRT-FP16** | 2.93 ms | 498 | **18.47** | **10.27** | 28.2 MB |
+| A2 TRT-FP32 | 3.96 ms | 394 | 14.44 | 5.76 | 52.7 MB |
+| A3 TRT-FP32 | 6.59 ms | 206 | 18.46 | 10.27 | 54.9 MB |
+| A2 PyTorch-FP32 | 5.36 ms | 253 | 14.44 | 5.76 | — |
+
+**Only three of the six configurations are on the Pareto frontier.** Both FP32 engines and
+the PyTorch baseline are strictly dominated — something else is faster *and* at least as
+accurate — so there is never a reason to ship them. The real decision is the three that
+remain:
+
+- **A2 INT8** — 1.57 ms, 14.2 MB. Cheapest everything, -0.50 AP.
+- **A2 FP16** — 1.85 ms. Free relative to FP32; the sane default.
+- **A3 FP16** — 2.93 ms for **+4.02 AP and
+  +4.52 AP_tiny**.
+
+That last row is the interesting one. Going A2→A3 at FP16 costs
+**1.59x latency** and buys
+**28% more AP** — and nearly
+**1.8x the AP on tiny objects**. Quantisation
+buys you tens of percent of latency; the architecture choice buys you tens of percent of
+*accuracy*. Spending the optimisation effort before the architecture question is settled is
+optimising the wrong thing — which is exactly the mistake benchmarking only one model would
+have hidden.
+
+Both A3 engines also reproduce PyTorch exactly (AP 18.46 vs
+18.46),
+which matters here because A3 has a different stride set — the accuracy harness infers it
+from the anchor count (34 000 points → strides 4/8/16/32) rather than assuming 8/16/32, and
+getting that wrong decodes against the wrong grid and scores near zero.
+
 ### Concurrency vs batching — the question a deployment actually asks
 
 You only get to batch 8 cameras together if you are willing to wait for all 8 frames. The
