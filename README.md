@@ -107,6 +107,53 @@ speed — a cheap experiment that most quantisation write-ups skip.
 - I/O buffers are plain torch tensors bound by pointer and launched on a torch stream,
   so there is no `pycuda` and no second CUDA context to go wrong.
 
+## Getting INT8 onto TensorRT 11: a three-bug walk
+
+This is written out because the API moved and the current tutorials describe the old one.
+
+**The old way (TensorRT <= 10), which no longer exists.** You built an FP32 network, set
+`BuilderFlag.INT8`, handed the builder an `IInt8EntropyCalibrator2`, and it inserted the
+quantisation internally. On this runtime both of those symbols are simply gone:
+
+```python
+>>> [f for f in dir(trt.BuilderFlag) if not f.startswith("_")]
+['DEBUG', 'DIRECT_IO', ..., 'SPARSE_WEIGHTS', 'STRICT_NANS', 'STRIP_PLAN', 'TF32', ...]
+# no FP16, no INT8
+>>> hasattr(trt, "IInt8EntropyCalibrator2")
+False
+```
+
+**The new way.** TensorRT 11 networks are *strongly typed*: the precision is whatever the
+ONNX graph says, and the builder honours it exactly. So INT8 has to be baked into the
+graph as explicit QuantizeLinear / DequantizeLinear pairs beforehand
+(`src/engines/quantize_onnx.py`, using onnxruntime's static quantiser), and FP16 means
+exporting an FP16 ONNX. The legacy calibrator is kept in `src/engines/calibrator.py`
+behind a capability check, and raises a pointed error rather than silently producing an
+FP32 engine labelled INT8.
+
+Three things went wrong on the way, each worth knowing:
+
+1. **`QuantizeBias` produces INT32 DequantizeLinear, which TensorRT rejects.**
+   onnxruntime quantises convolution bias to INT32 by default. TensorRT refuses it
+   outright: *"input has type Int32 but must have type FP8, FP4, Int4, Int8, or UInt8"*.
+   Fix: `extra_options={"QuantizeBias": False}` - bias stays float, which is what
+   TensorRT expects from a Q/DQ graph anyway.
+
+2. **Symbolic shape inference crashes on a dynamo-exported graph.** ORT's
+   `quant_pre_process` asserts inside `symbolic_shape_infer`. Fix: fall back to
+   `skip_symbolic_shape=True`; the quantiser only needs concrete shapes, which the static
+   pass already provides.
+
+3. **No INT8 tactic for the stem convolution.** With the whole network quantised the
+   build dies with *"Could not find any implementation for node
+   `model.backbone.conv1.weight_quantized + Conv + PWN(relu) + max_pool2d`"*. That layer is
+   a 7x7 stride-2 convolution over a **3-channel** input fused with ReLU and MaxPool, and
+   TensorRT has no INT8 kernel for a 3-channel input convolution. Fix:
+   `--exclude-first-conv`, leaving the stem in float. This is standard practice
+   independently of the bug - the stem sees raw pixels and is the most
+   quantisation-sensitive layer in the network, so it and the output layer are routinely
+   kept at higher precision.
+
 ## Reproduce
 
 ```bash
