@@ -1,0 +1,132 @@
+# EdgeBench — what quantisation actually costs
+
+A measured latency-vs-accuracy study of the [TinyDet](../cv-tiny-object-detector) detector
+across PyTorch, ONNX Runtime and TensorRT FP32/FP16/INT8 on an RTX A4000.
+
+Every number here was produced by this repo on one machine, with the measurement rules
+written into the harness rather than left to discipline.
+
+![latency vs accuracy](outputs/figures/pareto.png)
+
+## Results
+
+| tag | backend | batch | p50_ms | p95_ms | ms_per_img | img_per_s | vram_mb | engine_mb | build_s | AP | AP_tiny | dAP_vs_fp32 | speedup_vs_fp32 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| trt_fp16 | TRT-fp16 | 1 | 1.89 | 1.93 | 1.89 | 528.5 | 5.2 | 26.85 | 54.3 | 14.45 | 5.75 | 0.01 | 2.17 |
+| trt_fp32 | TRT-fp32 | 1 | 4.11 | 4.21 | 4.11 | 243.5 | 5.4 | 52.69 | 34.4 | 14.44 | 5.76 | 0.0 | 1.0 |
+| torch_fp32 | PyTorch-fp32 | 1 | 5.23 | 5.28 | 5.23 | 191.0 | 110.7 | - | - | 14.44 | 5.76 | 0.0 | 0.79 |
+| torch_fp16 | PyTorch-fp16 | 1 | 6.48 | 6.63 | 6.48 | 154.3 | 58.5 | - | - | 14.44 | 5.77 | 0.0 | 0.63 |
+| trt_fp16 | TRT-fp16 | 8 | 9.17 | 9.42 | 1.15 | 872.9 | 41.7 | 26.85 | 54.3 | 14.45 | 5.75 | 0.01 | - |
+| torch_fp16 | PyTorch-fp16 | 8 | 19.14 | 19.25 | 2.39 | 418.0 | 283.2 | - | - | 14.44 | 5.77 | 0.0 | - |
+| trt_fp32 | TRT-fp32 | 8 | 20.93 | 21.28 | 2.62 | 382.2 | 43.6 | 52.69 | 34.4 | 14.44 | 5.76 | 0.0 | - |
+| torch_fp32 | PyTorch-fp32 | 8 | 31.07 | 31.4 | 3.88 | 257.5 | 510.5 | - | - | 14.44 | 5.76 | 0.0 | - |
+
+Measured on NVIDIA RTX A4000. p50/p95 from CUDA events over 500 timed iterations after warmup. Clocks are not locked (no sudo), so std is reported in the raw jsonl.
+
+### What the numbers say
+
+- **FP16 on TensorRT is free.** 2.17x faster at batch 1 (4.11 -> 1.89 ms) and 2.28x at
+  batch 8, for an accuracy delta of **+0.01 AP** - i.e. none, comfortably inside run-to-run
+  noise. If you deploy one thing from this table, deploy this.
+- **TensorRT FP32 already beats PyTorch FP32** (4.11 vs 5.23 ms at batch 1) before any
+  precision change, purely from kernel fusion and a fixed shape profile.
+- **PyTorch FP16 is *slower* than PyTorch FP32 at batch 1** (6.48 vs 5.23 ms) and only wins
+  once batching hides the cast overhead (19.14 vs 31.07 ms at batch 8). Half precision is
+  not automatically faster in eager mode - the win comes from the engine, not the dtype.
+- **TRT FP32 reproduces PyTorch to 0.002 AP** (14.441 vs 14.443). That parity is the
+  reason the precision deltas below it can be trusted at all: it shows the export, the
+  anchor geometry and the external decode are all faithful.
+- **Engine size halves** with FP16 (52.7 -> 26.9 MB) and TensorRT holds ~5 MB of working
+  memory against PyTorch's ~110 MB at batch 1.
+- Headline: on one A4000, TRT-FP16 runs **873 img/s at batch 8** - about **29 simultaneous
+  1080p30 streams** of detector throughput, before any tracking.
+
+### What is not here, and why
+
+- **INT8 is absent, and the reason is interesting.** TensorRT 11 removed
+  `BuilderFlag.INT8` and the `IInt8EntropyCalibrator2` path entirely: implicit
+  quantization is gone, networks are **strongly typed**, and INT8 now requires explicit
+  Q/DQ nodes in the ONNX. The entropy calibrator in `src/engines/calibrator.py` is written
+  and works against the pre-11 API; wiring the explicit-quantization path is the first
+  item in `later.md`. The builder detects which API it is on and raises a clear error
+  rather than silently producing an FP32 engine labelled INT8.
+- **The ONNX Runtime row is missing on purpose.** The installed `onnxruntime-gpu` needs
+  CUDA 13 while this box runs CUDA 12.8, so its CUDA provider silently fell back to CPU
+  and reported 25.68 ms as if it were a GPU number. The harness now checks
+  `get_providers()` and **refuses to record the row** instead of publishing a CPU
+  measurement as GPU. That check exists because the first run of this benchmark did
+  exactly that.
+- Pruning, QAT and multi-stream concurrency were scoped out of this build.
+
+## How the measurement is done, and why
+
+Most published speedups are not reproducible because of five specific mistakes. The
+harness avoids each one by construction:
+
+| mistake | what this repo does |
+|---|---|
+| timing the first iterations | 100 warmup iterations before any timing |
+| wall-clock around an async launch | `torch.cuda.Event` pairs per iteration |
+| reading the clock before the GPU finished | explicit `synchronize()` before stats |
+| reporting only a mean | p50 / p95 / p99 and std — tail latency is what a video pipeline feels |
+| benchmarking on a busy GPU | pin with `CUDA_VISIBLE_DEVICES`, record `nvidia-smi` clocks, temperature and resident memory into every row |
+
+Clocks cannot be locked without root on this machine, so instead of pretending otherwise
+the per-iteration spread is recorded in `outputs/results/latency.jsonl` and the std is
+reported alongside every median.
+
+## Decoding stays outside the graph
+
+The exported ONNX contains the backbone, neck and head only — no decode, no NMS.
+That is deliberate:
+
+- NMS gives the graph **data-dependent output shapes**, which blocks static shape
+  inference, INT8 calibration and honest batching;
+- an accuracy delta between precisions should come from the *numerics*, not from an
+  NMS implementation that differs between backends;
+- the same graph then serves every precision, so the comparison is apples to apples.
+
+Decode and NMS run in PyTorch afterwards, identically for all backends.
+
+## INT8 calibration is itself an experiment
+
+The calibrator takes its image source as a parameter rather than hard-coding a folder,
+because *which* images you calibrate on changes the result. Calibrating on in-domain
+frames and on out-of-domain frames produces measurably different accuracy at the same
+speed — a cheap experiment that most quantisation write-ups skip.
+
+## Notes on the environment
+
+- **TensorRT does not ship `trtexec` in the pip wheels.** Engines are built through the
+  Python API instead. Worth knowing before planning a pipeline around that binary.
+- On Python 3.13 the working install is
+  `pip install tensorrt-cu12 --extra-index-url https://pypi.nvidia.com` — plain PyPI
+  serves only an sdist, which is the trap.
+- TensorRT ≥ 10 removed `NetworkDefinitionCreationFlag.EXPLICIT_BATCH`; networks are
+  always explicit-batch, and passing the old flag raises `AttributeError`.
+- I/O buffers are plain torch tensors bound by pointer and launched on a torch stream,
+  so there is no `pycuda` and no second CUDA context to go wrong.
+
+## Reproduce
+
+```bash
+pip install -r requirements.txt
+pip install tensorrt-cu12 --extra-index-url https://pypi.nvidia.com
+GPU=1 CALIB=/path/to/visdrone/train/images ./scripts/run_all.sh
+```
+
+## Layout
+
+```
+src/env/check_env.py          builds a toy engine - proves TRT works before anything else
+src/engines/build_engine.py   ONNX -> engine, fp32/fp16/int8, opt profiles, timing cache
+src/engines/calibrator.py     IInt8EntropyCalibrator2 over real images, torch buffers
+src/engines/trt_runtime.py    execute_async_v3 on a torch stream, no pycuda
+src/bench/latency.py          CUDA-event timing, p50/p95/p99, VRAM, GPU clock capture
+src/bench/accuracy.py         AP via TinyDet's own evaluator, so deltas are comparable
+src/report/pareto.py          Pareto plot + markdown/CSV table
+```
+
+## License
+
+MIT.

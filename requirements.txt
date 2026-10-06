@@ -1,0 +1,9 @@
+torch>=2.5
+torchvision
+tensorrt-cu12            # install with: pip install tensorrt-cu12 --extra-index-url https://pypi.nvidia.com
+onnx
+onnxruntime-gpu
+opencv-python-headless>=4.11
+numpy>=2.0
+matplotlib
+pyyaml
