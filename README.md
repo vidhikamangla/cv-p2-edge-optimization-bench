@@ -107,6 +107,32 @@ speed — a cheap experiment that most quantisation write-ups skip.
 - I/O buffers are plain torch tensors bound by pointer and launched on a torch stream,
   so there is no `pycuda` and no second CUDA context to go wrong.
 
+### Concurrency vs batching — the question a deployment actually asks
+
+You only get to batch 8 cameras together if you are willing to wait for all 8 frames. The
+honest alternative is N independent threads, each with its own execution context and CUDA
+stream, sharing one engine (the weights and plan are shared; only the per-thread shape
+bindings are not, which is why N streams do not cost N times the memory).
+
+| streams | total img/s | per-stream p50 | 1080p30 cameras |
+|---|---|---|---|
+| 1 | 575.7 | 1.73 ms | 19.2 |
+| 2 | 786.5 | 2.54 ms | 26.2 |
+| 4 | 869.7 | 4.54 ms | 29.0 |
+| 8 | 860.3 | 9.18 ms | 28.7 |
+
+Throughput saturates at **4 concurrent streams (870 img/s)**
+and flattens after that while per-stream latency keeps climbing linearly — past saturation
+you are queueing, not parallelising.
+
+The useful comparison: 4 concurrent streams reach 870 img/s against
+896 img/s for a single batch of 8 — **within 3%
+of batched throughput without requiring the frames to arrive together.** That is the whole
+argument: batching wins on paper and concurrency wins in a building with cameras in it.
+
+Headline for this GPU: about **29 simultaneous 1080p30 streams** of
+detector capacity on one A4000, before any tracking.
+
 ## Getting INT8 onto TensorRT 11: a three-bug walk
 
 This is written out because the API moved and the current tutorials describe the old one.
@@ -163,6 +189,36 @@ post-training INT8 and sits at the optimistic end of the usual 0.5–3 AP range.
 contrast, is free (+0.007 AP), so the ordering on this network is
 unambiguous: take FP16 always, and take INT8 only when the half-point of AP buys something
 you need — memory, or a device without good FP16 throughput.
+
+<!--V2_EDGE-->
+### Full precision sweep
+
+| tag | backend | batch | p50_ms | p95_ms | ms_per_img | img_per_s | vram_mb | engine_mb | build_s | AP | AP_tiny | dAP_vs_fp32 | speedup_vs_fp32 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| trt_int8 | TRT-int8 | 1 | 1.57 | 1.62 | 1.57 | 637.9 | 5.4 | 14.16 | 324.6 | 13.94 | 5.53 | -0.5 | 2.52 |
+| trt_fp16 | TRT-fp16 | 1 | 1.85 | 1.91 | 1.85 | 541.7 | 5.2 | 26.85 | 54.3 | 14.45 | 5.75 | 0.01 | 2.14 |
+| trt_fp32 | TRT-fp32 | 1 | 3.96 | 4.05 | 3.96 | 252.5 | 5.4 | 52.69 | 34.4 | 14.44 | 5.76 | 0.0 | 1.0 |
+| torch_fp32 | PyTorch-fp32 | 1 | 5.36 | 5.45 | 5.36 | 186.5 | 110.7 | - | - | 14.44 | 5.76 | 0.0 | 0.74 |
+| trt_int8 | TRT-int8 | 8 | 7.36 | 7.45 | 0.92 | 1086.6 | 43.6 | 14.16 | 324.6 | 13.94 | 5.53 | -0.5 | - |
+| trt_fp16 | TRT-fp16 | 8 | 8.93 | 9.16 | 1.12 | 896.0 | 41.7 | 26.85 | 54.3 | 14.45 | 5.75 | 0.01 | - |
+| trt_fp32 | TRT-fp32 | 8 | 20.33 | 20.4 | 2.54 | 393.5 | 43.6 | 52.69 | 34.4 | 14.44 | 5.76 | 0.0 | - |
+| torch_fp32 | PyTorch-fp32 | 8 | 31.62 | 31.74 | 3.95 | 253.0 | 510.5 | - | - | 14.44 | 5.76 | 0.0 | - |
+
+Measured on NVIDIA RTX A4000. p50/p95 from CUDA events over 500 timed iterations after warmup. Clocks are not locked (no sudo), so std is reported in the raw jsonl.
+
+### Concurrent streams vs batching
+
+| streams | total img/s | per-stream p50 (ms) | 1080p30 cameras |
+|---|---|---|---|
+| 1 | 575.7 | 1.73 | 19.2 |
+| 2 | 786.5 | 2.54 | 26.2 |
+| 4 | 869.7 | 4.54 | 29.0 |
+| 8 | 860.3 | 9.18 | 28.7 |
+
+N independent threads, each with its own execution context and CUDA stream, sharing one engine. Peak aggregate throughput is **870 img/s at 4 streams**, i.e. about **29 simultaneous 1080p30 cameras** of detector capacity on one A4000. Unlike batching, this does not require the frames to arrive together — which is the situation an actual multi-camera deployment is in.
+
+**INT8:** AP 13.94 vs FP32 14.44 (-0.50), with the stem convolution left in float.
+<!--/V2_EDGE-->
 
 ## Reproduce
 
