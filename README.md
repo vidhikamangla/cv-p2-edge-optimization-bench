@@ -154,6 +154,16 @@ Three things went wrong on the way, each worth knowing:
    quantisation-sensitive layer in the network, so it and the output layer are routinely
    kept at higher precision.
 
+**Result.** With the stem in float, the engine builds in 325 s and
+comes to **14.16 MB** against 52.69 MB for FP32 and 26.85 MB for FP16 — a
+3.7x reduction. It costs **-0.504 AP**
+(14.441 → 13.937) and
+-0.230 AP_tiny, which is the expected order for
+post-training INT8 and sits at the optimistic end of the usual 0.5–3 AP range. FP16, by
+contrast, is free (+0.007 AP), so the ordering on this network is
+unambiguous: take FP16 always, and take INT8 only when the half-point of AP buys something
+you need — memory, or a device without good FP16 throughput.
+
 ## Reproduce
 
 ```bash
