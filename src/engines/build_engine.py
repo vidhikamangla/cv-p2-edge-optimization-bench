@@ -119,11 +119,23 @@ def main():
 
     calib = None
     if a.precision == "int8":
-        if not a.calib_dir:
-            raise SystemExit("INT8 needs --calib-dir")
-        from .calibrator import EntropyCalibrator
-        calib = EntropyCalibrator(a.calib_dir, a.calib_n, a.imgsz,
-                                  a.calib_cache or str(Path(a.out).with_suffix(".calib")))
+        # An explicitly quantised graph carries its scales in QuantizeLinear nodes and
+        # needs no calibrator; only the legacy implicit path does.
+        import onnx
+        g = onnx.load(a.onnx, load_external_data=False).graph
+        n_q = sum(1 for n in g.node if n.op_type == "QuantizeLinear")
+        if n_q:
+            print(f"ONNX already carries {n_q} QuantizeLinear nodes - building the "
+                  f"explicitly quantised graph, no calibrator needed")
+        elif not a.calib_dir:
+            raise SystemExit(
+                "INT8 needs either an already-quantised Q/DQ ONNX (see "
+                "src/engines/quantize_onnx.py) or --calib-dir for the legacy "
+                "TensorRT<=10 calibrator path")
+        else:
+            from .calibrator import EntropyCalibrator
+            calib = EntropyCalibrator(a.calib_dir, a.calib_n, a.imgsz,
+                                      a.calib_cache or str(Path(a.out).with_suffix(".calib")))
     build(a.onnx, a.out, a.precision, a.min_bs, a.opt_bs, a.max_bs, a.imgsz,
           calibrator=calib, verbose=a.verbose)
 

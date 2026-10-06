@@ -1,42 +1,28 @@
-"""INT8 entropy calibration from real in-domain images.
+"""INT8 entropy calibration from real in-domain images (TensorRT <= 10 API).
 
-Calibration data choice is itself an experiment: the same network calibrated on
-in-domain frames and on out-of-domain frames gives different accuracy, which is why
-the image source is a parameter rather than a hard-coded folder.
+TensorRT 11 removed `IInt8EntropyCalibrator2` along with the whole implicit-quantization
+path, so this class only exists on older runtimes. On TRT 11+ use
+`src/engines/quantize_onnx.py`, which bakes explicit Q/DQ nodes into the graph instead.
+The module stays importable either way.
 """
 from pathlib import Path
 
-import cv2
 import numpy as np
 import tensorrt as trt
 import torch
 
-MEAN = np.array([0.485, 0.456, 0.406], np.float32).reshape(3, 1, 1)
-STD = np.array([0.229, 0.224, 0.225], np.float32).reshape(3, 1, 1)
+from .preprocess import letterbox, preprocess  # noqa: F401  (re-exported for callers)
+
+HAS_LEGACY_CALIBRATOR = hasattr(trt, "IInt8EntropyCalibrator2")
+_Base = trt.IInt8EntropyCalibrator2 if HAS_LEGACY_CALIBRATOR else object
 
 
-def letterbox(im, size, color=114):
-    h, w = im.shape[:2]
-    r = min(size / h, size / w)
-    nh, nw = int(round(h * r)), int(round(w * r))
-    im = cv2.resize(im, (nw, nh), interpolation=cv2.INTER_AREA if r < 1 else cv2.INTER_LINEAR)
-    out = np.full((size, size, 3), color, np.uint8)
-    px, py = (size - nw) // 2, (size - nh) // 2
-    out[py:py + nh, px:px + nw] = im
-    return out
-
-
-def preprocess(path, size):
-    im = cv2.imread(str(path))
-    if im is None:
-        return None
-    lb = letterbox(im, size)
-    x = lb[:, :, ::-1].transpose(2, 0, 1).astype(np.float32) / 255.0
-    return (x - MEAN) / STD
-
-
-class EntropyCalibrator(trt.IInt8EntropyCalibrator2):
+class EntropyCalibrator(_Base):
     def __init__(self, image_dir, n_images, imgsz, cache_file, batch=8):
+        if not HAS_LEGACY_CALIBRATOR:
+            raise SystemExit(
+                'This TensorRT build removed IInt8EntropyCalibrator2. Quantise the '
+                'ONNX with src/engines/quantize_onnx.py and build the Q/DQ graph instead.')
         super().__init__()
         self.cache_file = Path(cache_file)
         self.imgsz = imgsz
