@@ -73,6 +73,15 @@ def main():
     ap.add_argument("--per-channel", action="store_true", default=True)
     ap.add_argument("--keep-io-fp", action="store_true", default=True,
                     help="leave the graph's own inputs/outputs in float")
+    ap.add_argument("--exclude-nodes", nargs="*", default=None,
+                    help="ONNX node names to leave in float")
+    ap.add_argument("--exclude-first-conv", action="store_true", default=False,
+                    help="leave the stem convolution in float. TensorRT has no INT8 "
+                         "tactic for a 3-channel input convolution, so quantising the "
+                         "stem makes the whole engine unbuildable; keeping the first "
+                         "(and often last) layer at higher precision is standard anyway, "
+                         "because the stem sees raw pixels and is the most "
+                         "quantisation-sensitive layer in the network.")
     a = ap.parse_args()
 
     src = Path(a.onnx)
@@ -91,7 +100,15 @@ def main():
               f"retrying with skip_symbolic_shape=True")
         quant_pre_process(str(src), str(prepped), skip_symbolic_shape=True)
 
-    name = onnx.load(str(prepped), load_external_data=False).graph.input[0].name
+    pre_graph = onnx.load(str(prepped), load_external_data=False).graph
+    name = pre_graph.input[0].name
+
+    exclude = list(a.exclude_nodes or [])
+    if a.exclude_first_conv:
+        convs = [n.name for n in pre_graph.node if n.op_type == "Conv"]
+        if convs:
+            exclude.append(convs[0])
+            print(f"leaving the stem convolution {convs[0]!r} in float")
     reader = ImageFolderReader(a.calib_dir, a.calib_n, a.imgsz, name, a.batch)
     method = {"entropy": CalibrationMethod.Entropy,
               "minmax": CalibrationMethod.MinMax,
@@ -107,6 +124,7 @@ def main():
         weight_type=QuantType.QInt8,
         per_channel=a.per_channel,
         calibrate_method=method,
+        nodes_to_exclude=exclude or None,
         extra_options={
             "ActivationSymmetric": True,
             "WeightSymmetric": True,
