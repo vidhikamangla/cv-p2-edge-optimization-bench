@@ -2,8 +2,7 @@
 
 - [ ] **Calibration-domain experiment.** Quantise with out-of-domain frames (SportsMOT)
       and compare against the in-domain VisDrone calibration at identical speed. The code
-      takes `--calib-dir` precisely so this is a one-line experiment. Skipped tonight
-      because onnxruntime's entropy calibration runs on CPU here (its CUDA provider needs
+      takes `--calib-dir` precisely so this is a one-line experiment. Skipped because onnxruntime's entropy calibration runs on CPU here (its CUDA provider needs
       CUDA 13, this box has 12.8) and took ~17 min at 128 images while two trainings were
       competing for cores.
 - [ ] **Calibration-size sweep** (128 / 512 / 2048 images), same reason.

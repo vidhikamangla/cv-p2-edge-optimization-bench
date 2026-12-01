@@ -1,7 +1,7 @@
 # EdgeBench — what quantisation actually costs
 
-A measured latency-vs-accuracy study of the [TinyDet](../cv-tiny-object-detector) detector
-across PyTorch, ONNX Runtime and TensorRT FP32/FP16/INT8 on an RTX A4000.
+A measured latency-vs-accuracy study of the [TinyDet](https://github.com/vidhikamangla/cv-tiny-object-detector) detector
+across PyTorch and TensorRT FP32/FP16/INT8 on an RTX A4000, for two detector variants.
 
 Every number here was produced by this repo on one machine, with the measurement rules
 written into the harness rather than left to discipline.
@@ -10,53 +10,56 @@ written into the harness rather than left to discipline.
 
 ## Results
 
-| tag | backend | batch | p50_ms | p95_ms | ms_per_img | img_per_s | vram_mb | engine_mb | build_s | AP | AP_tiny | dAP_vs_fp32 | speedup_vs_fp32 |
+| tag | backend | batch | p50_ms | p95_ms | ms_per_img | img_per_s | vram_mb* | engine_mb | build_s | AP | AP_tiny | dAP_vs_fp32 | speedup_vs_fp32 |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| trt_fp16 | TRT-fp16 | 1 | 1.89 | 1.93 | 1.89 | 528.5 | 5.2 | 26.85 | 54.3 | 14.45 | 5.75 | 0.01 | 2.17 |
-| trt_fp32 | TRT-fp32 | 1 | 4.11 | 4.21 | 4.11 | 243.5 | 5.4 | 52.69 | 34.4 | 14.44 | 5.76 | 0.0 | 1.0 |
-| torch_fp32 | PyTorch-fp32 | 1 | 5.23 | 5.28 | 5.23 | 191.0 | 110.7 | - | - | 14.44 | 5.76 | 0.0 | 0.79 |
-| torch_fp16 | PyTorch-fp16 | 1 | 6.48 | 6.63 | 6.48 | 154.3 | 58.5 | - | - | 14.44 | 5.77 | 0.0 | 0.63 |
-| trt_fp16 | TRT-fp16 | 8 | 9.17 | 9.42 | 1.15 | 872.9 | 41.7 | 26.85 | 54.3 | 14.45 | 5.75 | 0.01 | - |
-| torch_fp16 | PyTorch-fp16 | 8 | 19.14 | 19.25 | 2.39 | 418.0 | 283.2 | - | - | 14.44 | 5.77 | 0.0 | - |
-| trt_fp32 | TRT-fp32 | 8 | 20.93 | 21.28 | 2.62 | 382.2 | 43.6 | 52.69 | 34.4 | 14.44 | 5.76 | 0.0 | - |
-| torch_fp32 | PyTorch-fp32 | 8 | 31.07 | 31.4 | 3.88 | 257.5 | 510.5 | - | - | 14.44 | 5.76 | 0.0 | - |
+| trt_int8 | TRT-int8 | 1 | 1.57 | 1.62 | 1.57 | 637.9 | 5.4 | 14.16 | 324.6 | 13.94 | 5.53 | -0.5 | 2.52 |
+| trt_fp16 | TRT-fp16 | 1 | 1.85 | 1.91 | 1.85 | 541.7 | 5.2 | 26.85 | 54.3 | 14.45 | 5.75 | 0.01 | 2.14 |
+| trt_fp32 | TRT-fp32 | 1 | 3.96 | 4.05 | 3.96 | 252.5 | 5.4 | 52.69 | 34.4 | 14.44 | 5.76 | 0.0 | 1.0 |
+| torch_fp32 | PyTorch-fp32 | 1 | 5.36 | 5.45 | 5.36 | 186.5 | 110.7 | - | - | 14.44 | 5.76 | 0.0 | 0.74 |
+| trt_int8 | TRT-int8 | 8 | 7.36 | 7.45 | 0.92 | 1086.6 | 43.6 | 14.16 | 324.6 | 13.94 | 5.53 | -0.5 | - |
+| trt_fp16 | TRT-fp16 | 8 | 8.93 | 9.16 | 1.12 | 896.0 | 41.7 | 26.85 | 54.3 | 14.45 | 5.75 | 0.01 | - |
+| trt_fp32 | TRT-fp32 | 8 | 20.33 | 20.4 | 2.54 | 393.5 | 43.6 | 52.69 | 34.4 | 14.44 | 5.76 | 0.0 | - |
+| torch_fp32 | PyTorch-fp32 | 8 | 31.62 | 31.74 | 3.95 | 253.0 | 510.5 | - | - | 14.44 | 5.76 | 0.0 | - |
 
-Measured on NVIDIA RTX A4000. p50/p95 from CUDA events over 500 timed iterations after warmup. Clocks are not locked (no sudo), so std is reported in the raw jsonl.
+Measured on NVIDIA RTX A4000 (TensorRT 11.3, CUDA 12.8). p50/p95 from CUDA events over 500 timed iterations after warmup. Clocks are not locked (no sudo), so there is some run-to-run variance. The same table is in `outputs/results/edge_table.csv`.
+
+\* `vram_mb` is `torch.cuda.max_memory_allocated`, i.e. memory PyTorch allocated. TensorRT's own weight and activation memory is not counted, so the TRT rows understate real VRAM use.
 
 ### What the numbers say
 
-- **FP16 on TensorRT is free.** 2.17x faster at batch 1 (4.11 -> 1.89 ms) and 2.28x at
-  batch 8, for an accuracy delta of **+0.01 AP** - i.e. none, comfortably inside run-to-run
+- **FP16 on TensorRT is free.** 2.14x faster than TRT FP32 at batch 1 (3.96 -> 1.85 ms) and
+  2.28x at batch 8, for an accuracy delta of **+0.01 AP** - i.e. none, inside run-to-run
   noise. If you deploy one thing from this table, deploy this.
-- **TensorRT FP32 already beats PyTorch FP32** (4.11 vs 5.23 ms at batch 1) before any
+- **INT8 is the fastest and smallest, for half a point of AP.** 1.57 ms at batch 1 - 3.4x
+  faster than PyTorch FP32 and 2.5x faster than TRT FP32 - with a **3.7x smaller engine**
+  (52.7 -> 14.2 MB), at **-0.50 AP**. At batch 1 it is only 1.18x faster than FP16, because a
+  12.8M-parameter model at batch 1 is dominated by launch and memory overhead, not math; at
+  batch 8 the gap widens (1,087 vs 896 img/s).
+- **TensorRT FP32 already beats PyTorch FP32** (3.96 vs 5.36 ms at batch 1) before any
   precision change, purely from kernel fusion and a fixed shape profile.
-- **PyTorch FP16 is *slower* than PyTorch FP32 at batch 1** (6.48 vs 5.23 ms) and only wins
-  once batching hides the cast overhead (19.14 vs 31.07 ms at batch 8). Half precision is
-  not automatically faster in eager mode - the win comes from the engine, not the dtype.
 - **TRT FP32 reproduces PyTorch to 0.002 AP** (14.441 vs 14.443). That parity is the
-  reason the precision deltas below it can be trusted at all: it shows the export, the
-  anchor geometry and the external decode are all faithful.
-- **Engine size halves** with FP16 (52.7 -> 26.9 MB) and TensorRT holds ~5 MB of working
-  memory against PyTorch's ~110 MB at batch 1.
-- Headline: on one A4000, TRT-FP16 runs **873 img/s at batch 8** - about **29 simultaneous
-  1080p30 streams** of detector throughput, before any tracking.
+  reason the precision deltas can be trusted at all: it shows the export, the anchor
+  geometry and the external decode are all faithful.
+- **PyTorch FP16 is not automatically faster.** In an earlier run, eager-mode PyTorch FP16
+  was *slower* than FP32 at batch 1 (6.48 vs 5.23 ms) and only won once batching hid the
+  cast overhead. The win comes from the engine, not the dtype. (That row was not re-run in
+  the final sweep above.)
+- Headline: with 4 concurrent streams, one A4000 sustains about **870 img/s** of FP16
+  detector throughput - roughly **29 camera streams at 30 fps** (detector only, 640 px
+  input; no video decode, NMS or tracking).
 
 ### What is not here, and why
 
-- **INT8 is absent, and the reason is interesting.** TensorRT 11 removed
-  `BuilderFlag.INT8` and the `IInt8EntropyCalibrator2` path entirely: implicit
-  quantization is gone, networks are **strongly typed**, and INT8 now requires explicit
-  Q/DQ nodes in the ONNX. The entropy calibrator in `src/engines/calibrator.py` is written
-  and works against the pre-11 API; wiring the explicit-quantization path is the first
-  item in `later.md`. The builder detects which API it is on and raises a clear error
-  rather than silently producing an FP32 engine labelled INT8.
 - **The ONNX Runtime row is missing on purpose.** The installed `onnxruntime-gpu` needs
   CUDA 13 while this box runs CUDA 12.8, so its CUDA provider silently fell back to CPU
   and reported 25.68 ms as if it were a GPU number. The harness now checks
   `get_providers()` and **refuses to record the row** instead of publishing a CPU
   measurement as GPU. That check exists because the first run of this benchmark did
   exactly that.
-- Pruning, QAT and multi-stream concurrency were scoped out of this build.
+- **Not run on an edge device.** Everything was measured on a workstation GPU (RTX A4000).
+  The same TensorRT toolchain runs on Jetson, but the absolute numbers would differ;
+  validating there is the next step.
+- **Pruning and QAT** were not attempted - see `later.md`.
 
 ## How the measurement is done, and why
 
@@ -91,9 +94,10 @@ Decode and NMS run in PyTorch afterwards, identically for all backends.
 ## INT8 calibration is itself an experiment
 
 The calibrator takes its image source as a parameter rather than hard-coding a folder,
-because *which* images you calibrate on changes the result. Calibrating on in-domain
-frames and on out-of-domain frames produces measurably different accuracy at the same
-speed — a cheap experiment that most quantisation write-ups skip.
+because *which* images you calibrate on can change the result. Comparing in-domain
+(VisDrone) against out-of-domain calibration frames at the same speed is a cheap
+experiment that most quantisation write-ups skip. The engines here were calibrated on
+in-domain VisDrone frames; the comparison itself is not run yet and is in `later.md`.
 
 ## Notes on the environment
 
@@ -156,7 +160,7 @@ honest alternative is N independent threads, each with its own execution context
 stream, sharing one engine (the weights and plan are shared; only the per-thread shape
 bindings are not, which is why N streams do not cost N times the memory).
 
-| streams | total img/s | per-stream p50 | 1080p30 cameras |
+| streams | total img/s | per-stream p50 | cameras @ 30 fps (detector only) |
 |---|---|---|---|
 | 1 | 575.7 | 1.73 ms | 19.2 |
 | 2 | 786.5 | 2.54 ms | 26.2 |
@@ -172,8 +176,8 @@ The useful comparison: 4 concurrent streams reach 870 img/s against
 of batched throughput without requiring the frames to arrive together.** That is the whole
 argument: batching wins on paper and concurrency wins in a building with cameras in it.
 
-Headline for this GPU: about **29 simultaneous 1080p30 streams** of
-detector capacity on one A4000, before any tracking.
+Headline for this GPU: about **29 camera streams at 30 fps** of detector-only capacity
+(640 px input) on one A4000, before video decode, NMS or tracking.
 
 ## Getting INT8 onto TensorRT 11: a three-bug walk
 
@@ -232,36 +236,6 @@ contrast, is free (+0.007 AP), so the ordering on this network is
 unambiguous: take FP16 always, and take INT8 only when the half-point of AP buys something
 you need — memory, or a device without good FP16 throughput.
 
-<!--V2_EDGE-->
-### Full precision sweep
-
-| tag | backend | batch | p50_ms | p95_ms | ms_per_img | img_per_s | vram_mb | engine_mb | build_s | AP | AP_tiny | dAP_vs_fp32 | speedup_vs_fp32 |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| trt_int8 | TRT-int8 | 1 | 1.57 | 1.62 | 1.57 | 637.9 | 5.4 | 14.16 | 324.6 | 13.94 | 5.53 | -0.5 | 2.52 |
-| trt_fp16 | TRT-fp16 | 1 | 1.85 | 1.91 | 1.85 | 541.7 | 5.2 | 26.85 | 54.3 | 14.45 | 5.75 | 0.01 | 2.14 |
-| trt_fp32 | TRT-fp32 | 1 | 3.96 | 4.05 | 3.96 | 252.5 | 5.4 | 52.69 | 34.4 | 14.44 | 5.76 | 0.0 | 1.0 |
-| torch_fp32 | PyTorch-fp32 | 1 | 5.36 | 5.45 | 5.36 | 186.5 | 110.7 | - | - | 14.44 | 5.76 | 0.0 | 0.74 |
-| trt_int8 | TRT-int8 | 8 | 7.36 | 7.45 | 0.92 | 1086.6 | 43.6 | 14.16 | 324.6 | 13.94 | 5.53 | -0.5 | - |
-| trt_fp16 | TRT-fp16 | 8 | 8.93 | 9.16 | 1.12 | 896.0 | 41.7 | 26.85 | 54.3 | 14.45 | 5.75 | 0.01 | - |
-| trt_fp32 | TRT-fp32 | 8 | 20.33 | 20.4 | 2.54 | 393.5 | 43.6 | 52.69 | 34.4 | 14.44 | 5.76 | 0.0 | - |
-| torch_fp32 | PyTorch-fp32 | 8 | 31.62 | 31.74 | 3.95 | 253.0 | 510.5 | - | - | 14.44 | 5.76 | 0.0 | - |
-
-Measured on NVIDIA RTX A4000. p50/p95 from CUDA events over 500 timed iterations after warmup. Clocks are not locked (no sudo), so std is reported in the raw jsonl.
-
-### Concurrent streams vs batching
-
-| streams | total img/s | per-stream p50 (ms) | 1080p30 cameras |
-|---|---|---|---|
-| 1 | 575.7 | 1.73 | 19.2 |
-| 2 | 786.5 | 2.54 | 26.2 |
-| 4 | 869.7 | 4.54 | 29.0 |
-| 8 | 860.3 | 9.18 | 28.7 |
-
-N independent threads, each with its own execution context and CUDA stream, sharing one engine. Peak aggregate throughput is **870 img/s at 4 streams**, i.e. about **29 simultaneous 1080p30 cameras** of detector capacity on one A4000. Unlike batching, this does not require the frames to arrive together — which is the situation an actual multi-camera deployment is in.
-
-**INT8:** AP 13.94 vs FP32 14.44 (-0.50), with the stem convolution left in float.
-<!--/V2_EDGE-->
-
 ## Reproduce
 
 ```bash
@@ -270,15 +244,23 @@ pip install tensorrt-cu12 --extra-index-url https://pypi.nvidia.com
 GPU=1 CALIB=/path/to/visdrone/train/images ./scripts/run_all.sh
 ```
 
+> **Known gap:** `run_all.sh` still uses the pre-TensorRT-11 path. On TensorRT 11 it does
+> not yet export an FP16 ONNX for the FP16 engine, and it does not call
+> `src/engines/quantize_onnx.py` for INT8 - the FP16 and INT8 engines in the tables were
+> built with those steps run by hand (see the three-bug walk above). Updating the script is
+> the first fix on the list.
+
 ## Layout
 
 ```
 src/env/check_env.py          builds a toy engine - proves TRT works before anything else
 src/engines/build_engine.py   ONNX -> engine, fp32/fp16/int8, opt profiles, timing cache
-src/engines/calibrator.py     IInt8EntropyCalibrator2 over real images, torch buffers
+src/engines/quantize_onnx.py  explicit Q/DQ INT8 ONNX via onnxruntime (TensorRT 11 path)
+src/engines/calibrator.py     legacy IInt8EntropyCalibrator2 path (TensorRT <= 10 only)
 src/engines/trt_runtime.py    execute_async_v3 on a torch stream, no pycuda
 src/bench/latency.py          CUDA-event timing, p50/p95/p99, VRAM, GPU clock capture
 src/bench/accuracy.py         AP via TinyDet's own evaluator, so deltas are comparable
+src/bench/multistream.py      N threads x own context + CUDA stream, one shared engine
 src/report/pareto.py          Pareto plot + markdown/CSV table
 ```
 
